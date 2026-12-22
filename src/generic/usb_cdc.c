@@ -12,7 +12,11 @@
 #include "byteorder.h" // cpu_to_le16
 #include "command.h" // output
 #include "generic/usbstd.h" // struct usb_device_descriptor
+#include "generic/rx_ring.h" // rx_ring_store
 #include "generic/usbstd_cdc.h" // struct usb_cdc_header_descriptor
+#if CONFIG_MUX_SERIAL
+#include "mux.h" // mux_input, mux_send, mux_out_header, MUX_HEADER_BYTES
+#endif
 #include "sched.h" // sched_wake_task
 #include "usb_cdc.h" // usb_notify_ep0
 
@@ -67,23 +71,65 @@ DECL_TASK(usb_bulk_in_task);
 void
 console_sendf(const struct command_encoder *ce, va_list args)
 {
+#if CONFIG_MUX_SERIAL
+    // In mux mode our own frames go out as units, the reply header naming us
+    // the way the incoming unit named us. The header's check bits cover the
+    // frame's first byte, so only the room it takes is known up front
+    // (mux_out_header_len answers 0 while this device has no node id, which
+    // keeps the old wire format: bare frames, the kind a path with one device
+    // on it carries) and the header itself is written once the frame is there.
+    // Same shape as the serial and CAN consoles (generic/serial_irq.c).
+    uint_fast8_t offset = mux_out_header_len();
+#else
+    uint_fast8_t offset = 0;
+#endif
+
     // Verify space for message
     uint_fast8_t tpos = transmit_pos;
-    if (tpos + READP(ce->min_size) > sizeof(transmit_buf))
+    if (tpos + READP(ce->min_size) + offset > sizeof(transmit_buf))
         // Not enough space for message
         return;
 
-    // Generate message
-    uint8_t *buf = &transmit_buf[tpos];
+    // Generate message, behind the header our own frames go out with
+    uint8_t *buf = &transmit_buf[tpos + offset];
     uint_fast8_t msglen = command_encode_and_frame(
-        buf, sizeof(transmit_buf) - tpos, ce, args);
+        buf, sizeof(transmit_buf) - tpos - offset, ce, args);
     if (!msglen)
         return;
+#if CONFIG_MUX_SERIAL
+    // The header goes in now that the last input to its check bits - the
+    // frame's first byte - is there. A node id assigned in between would make
+    // the room this frame left wrong, so such a frame is dropped rather than
+    // sent under a header that does not fit it.
+    if (mux_out_header(&transmit_buf[tpos], transmit_buf[tpos + offset])
+        != offset)
+        return;
+#endif
 
     // Start message transmit
-    transmit_pos = tpos + msglen;
+    transmit_pos = tpos + offset + msglen;
     usb_notify_bulk_in();
 }
+
+#if CONFIG_MUX_SERIAL
+// Bytes the mux sends upward: its answers on the admin channel and the units a
+// bridge forwards, whole units already (mux.h mux_send). They share the one
+// transmit buffer the responses drain, and are queued whole so that units never
+// interleave on the wire. The reachable writers are task/thread context (the
+// sender above, and the mux's own frame handling in the task) - a shutdown path
+// can reach console_sendf from an interrupt, the same narrow window the other
+// carriers have, and it costs at most the frame it interrupts.
+void
+mux_send(const uint8_t *bytes, uint_fast8_t len)
+{
+    uint_fast8_t tpos = transmit_pos;
+    if (tpos + len > sizeof(transmit_buf))
+        return;
+    memcpy(&transmit_buf[tpos], bytes, len);
+    transmit_pos = tpos + len;
+    usb_notify_bulk_in();
+}
+#endif // CONFIG_MUX_SERIAL
 
 
 /****************************************************************
@@ -91,7 +137,50 @@ console_sendf(const struct command_encoder *ce, va_list args)
  ****************************************************************/
 
 static struct task_wake usb_bulk_out_wake;
-static uint8_t receive_buf[128], receive_pos;
+// The read window is one USB CDC bulk packet, and reading only happens while a
+// whole window still fits (a short read would be lost, usbfs.c truncates to
+// max_len). A mux unit is at most MUX_HEADER_BYTES + MESSAGE_MAX bytes, so the
+// buffer must hold one window *plus* one whole unit: were it smaller, a unit
+// left incomplete by a 64+1 packet split could never be extended, and the
+// console would stop reading input for good.
+#define RECEIVE_BUF_SIZE 192
+#if CONFIG_SERIAL_RX_RING
+// The ring form of the same console: what the host has sent is kept in a ring
+// the task appends to and consumes by cursor, instead of a linear buffer it
+// moves twice per pass (mux_input's compaction and the block's memmove below).
+// One **unit** is linearised into a window before the parser reads it - the
+// mux needs all of it at once (its PARTIAL rule), and the longest is a tunnel
+// block - so a window sized for a bare frame would stall the console.
+//
+// A packet still has to be taken whole (`usb_read_packet` clamps to max_len and
+// releases the rest), so while the ring's free run at the write position is
+// shorter than a packet it goes through a scratch and is copied in across the
+// wrap. One 64-byte copy per packet, in exchange for the whole-buffer moves.
+// The size is CONFIG_SERIAL_RX_RING_SIZE, defined with its invariants in
+// generic/rx_ring.h (one definition for every carrier).
+// The window size is rx_ring.h's, shared with the C-level test: a window that
+// cannot hold one whole unit stalls the console for good.
+#if CONFIG_MUX_SERIAL
+_Static_assert(RX_WINDOW_MAX >= MUX_HEADER_BYTES + MUX_TUNNEL_FRAME_MAX
+               , "the receive window must hold the longest mux unit");
+#endif
+_Static_assert(RX_WINDOW_MAX >= MESSAGE_MAX
+               , "the receive window must hold a whole block");
+#if CONFIG_SERIAL_RX_RING
+_Static_assert(RX_RING_SIZE >= RX_WINDOW_MAX
+               , "the receive ring must hold one whole window");
+#endif
+static uint8_t rx_ring[RX_RING_SIZE];
+static uint16_t rx_head, rx_tail;
+static uint8_t rx_window[RX_WINDOW_MAX];
+#else
+static uint8_t receive_buf[RECEIVE_BUF_SIZE], receive_pos;
+#if CONFIG_MUX_SERIAL
+_Static_assert(RECEIVE_BUF_SIZE
+               >= USB_CDC_EP_BULK_OUT_SIZE + MUX_HEADER_BYTES + MESSAGE_MAX,
+               "mux must not hold more than the read window can extend");
+#endif
+#endif
 
 void
 usb_notify_bulk_out(void)
@@ -104,6 +193,70 @@ usb_bulk_out_task(void)
 {
     if (!sched_check_wake(&usb_bulk_out_wake))
         return;
+#if CONFIG_SERIAL_RX_RING
+    // Take one packet into the ring when it fits, then parse one window.
+    uint16_t head = rx_head, tail = rx_tail;
+    size_t used = (uint16_t)(head - tail);
+    if (RX_RING_SIZE - used >= USB_CDC_EP_BULK_OUT_SIZE) {
+        uint16_t pos = head & (RX_RING_SIZE - 1);
+        size_t run = RX_RING_SIZE - pos;
+        int_fast8_t ret;
+        if (run >= USB_CDC_EP_BULK_OUT_SIZE) {
+            ret = usb_read_bulk_out(&rx_ring[pos], USB_CDC_EP_BULK_OUT_SIZE);
+            if (ret > 0)
+                rx_head = head + ret;
+        } else {
+            // A packet never straddles the wrap on the wire: take it into the
+            // scratch and copy it in around the corner.
+            uint8_t packet[USB_CDC_EP_BULK_OUT_SIZE];
+            ret = usb_read_bulk_out(packet, sizeof(packet));
+            if (ret > 0) {
+                // A short packet is legal here, and `rx_ring_store` is the one
+                // place that knows how to put one in around the wrap without
+                // copying past the bytes that arrived.
+                rx_ring_store(rx_ring, RX_RING_SIZE, pos, packet, (size_t)ret);
+                rx_head = head + ret;
+            }
+        }
+        if (ret > 0)
+            usb_notify_bulk_out();
+    } else {
+        // No room right now: keep the endpoint notified so the read is retried
+        // once this pass has consumed something.
+        usb_notify_bulk_out();
+    }
+    head = rx_head;
+    size_t avail = (uint16_t)(head - tail);
+    if (!avail)
+        return;
+    size_t copied = avail < sizeof(rx_window) ? avail : sizeof(rx_window);
+    for (size_t i = 0; i < copied; i++)
+        rx_window[i] = rx_ring[(tail + i) & (RX_RING_SIZE - 1)];
+    size_t rpos = copied;
+    size_t consumed = 0;
+#if CONFIG_MUX_SERIAL
+    size_t count = copied;
+    if (!mux_input(rx_window, &count)) {
+        if (copied != count)
+            rx_tail = tail + (copied - count);
+        return;
+    }
+    consumed = copied - count;
+    rpos = count;
+#endif
+    // Process a message block
+    uint_fast8_t pop_count;
+    int_fast8_t ret = command_find_and_dispatch(rx_window, rpos, &pop_count);
+    if (ret)
+        consumed += pop_count;
+    if (consumed) {
+        rx_tail = tail + consumed;
+        // More may already be waiting: one pass consumes one block, and USB
+        // gives no further wake for bytes already taken in.
+        if ((uint16_t)(rx_head - (tail + consumed)))
+            usb_notify_bulk_out();
+    }
+#else
     // Read data
     uint_fast8_t rpos = receive_pos, pop_count;
     if (rpos + USB_CDC_EP_BULK_OUT_SIZE <= sizeof(receive_buf)) {
@@ -116,6 +269,24 @@ usb_bulk_out_task(void)
     } else {
         usb_notify_bulk_out();
     }
+#if CONFIG_MUX_SERIAL
+    // Resolve the units at the front before the frame parser reads the buffer,
+    // exactly as the serial and CAN consoles do (generic/serial_irq.c).
+    // mux_input answers the admin channel here - the scan reply, adopting the
+    // node id it is handed, the id-collision shutdown - and leaves one of our
+    // own frames at the front with its header stripped, which is what the
+    // parser then reads. A raw frame (a path with one device on it) is left
+    // alone, so the old wire format still works. A unit that has not arrived
+    // whole stops the parser here: its leading bytes are not a frame, and the
+    // parser reads exactly the mux's count, never the length we read at.
+    size_t count = rpos;
+    int ready = mux_input(receive_buf, &count);
+    rpos = count;
+    if (!ready) {
+        receive_pos = rpos;
+        return;
+    }
+#endif
     // Process a message block
     int_fast8_t ret = command_find_and_dispatch(receive_buf, rpos, &pop_count);
     if (ret) {
@@ -128,6 +299,7 @@ usb_bulk_out_task(void)
         rpos = needcopy;
     }
     receive_pos = rpos;
+#endif // CONFIG_SERIAL_RX_RING
 }
 DECL_TASK(usb_bulk_out_task);
 
