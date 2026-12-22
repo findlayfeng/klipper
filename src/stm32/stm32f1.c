@@ -5,6 +5,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 #include "autoconf.h" // CONFIG_CLOCK_REF_FREQ
+#include "command.h" // shutdown
 #include "board/armcm_boot.h" // VectorTable
 #include "board/armcm_reset.h" // try_request_canboot
 #include "board/irq.h" // irq_disable
@@ -218,8 +219,11 @@ gpio_peripheral(uint32_t gpio, uint32_t mode, int pullup)
  * Bootloader
  ****************************************************************/
 
-// Reboot into USB "HID" bootloader
-static void
+// Reboot into USB "HID" bootloader. Kept - it is the hook a board with that
+// bootloader would call - but the request path above no longer reaches it: this
+// fork's boards carry CanBoot, and a silent fallback there was the reason a
+// failed request looked like a sent one.
+static void __attribute__((unused))
 usb_hid_bootloader(void)
 {
     irq_disable();
@@ -230,8 +234,8 @@ usb_hid_bootloader(void)
     NVIC_SystemReset();
 }
 
-// Reboot into USB "stm32duino" bootloader
-static void
+// Reboot into USB "stm32duino" bootloader; see usb_hid_bootloader above.
+static void __attribute__((unused))
 usb_stm32duino_bootloader(void)
 {
     irq_disable();
@@ -246,11 +250,17 @@ usb_stm32duino_bootloader(void)
 void
 bootloader_request(void)
 {
-    try_request_canboot();
-    if (CONFIG_STM32_FLASH_START_800)
-        usb_hid_bootloader();
-    else if (CONFIG_STM32_FLASH_START_2000)
-        usb_stm32duino_bootloader();
+    // CanBoot/katapult is the bootloader this fork ships with: the request
+    // writes its bootup code and resets, and answers 1.
+    if (try_request_canboot())
+        return;
+    // No signature found. Upstream falls back to another bootloader's magic here
+    // (the stm32duino and HID ones, chosen by where the application is linked),
+    // and both of those *also* reset - which is why a board that has katapult
+    // looked like it took the request: the application came back up and nothing
+    // named the failure. This fork's boards carry katapult, so the honest answer
+    // is the one that can be seen from the host.
+    shutdown("bootloader request: no CanBoot signature at the boot address");
 }
 
 
