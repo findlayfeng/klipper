@@ -9,6 +9,10 @@
 #include "generic/usb_cdc.h" // usb_fill_serial
 #include "generic/usbstd.h" // usb_string_descriptor
 #include "sched.h" // DECL_INIT
+#if CONFIG_MUX_SERIAL
+#include "generic/chipid_uuid.h" // chipid_uuid
+#include "mux.h" // mux_set_uuid, MUX_UUID_LEN
+#endif
 
 #define CHIP_UID_LEN 16
 
@@ -26,7 +30,8 @@ usbserial_get_serialid(void)
 void
 chipid_init(void)
 {
-    if (!CONFIG_USB_SERIAL_NUMBER_CHIPID && !CONFIG_CANBUS)
+    if (!CONFIG_USB_SERIAL_NUMBER_CHIPID
+        && !(CONFIG_CANSERIAL || CONFIG_USBCANBUS) && !CONFIG_MUX_SERIAL)
         return;
 
     uint32_t id[4];
@@ -45,7 +50,13 @@ chipid_init(void)
     if (CONFIG_USB_SERIAL_NUMBER_CHIPID)
         usb_fill_serial(&cdc_chipid.desc, ARRAY_SIZE(cdc_chipid.data), id);
 
-    if (CONFIG_CANBUS)
+    if (CONFIG_CANSERIAL || CONFIG_USBCANBUS)
         canserial_set_uuid((void*)id, CHIP_UID_LEN);
+
+#if CONFIG_MUX_SERIAL
+    uint8_t uuid[MUX_UUID_LEN];
+    chipid_uuid(uuid, (void*)id, CHIP_UID_LEN);
+    mux_set_uuid(uuid);
+#endif
 }
 DECL_INIT(chipid_init);
