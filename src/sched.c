@@ -242,6 +242,9 @@ run_tasks(void)
     for (;;) {
         // Check if can sleep
         irq_poll();
+        // An ack held back while a downstream port drains goes out here, as
+        // soon as its bytes are on the wire.
+        command_ack_poll();
         if (SchedStatus.tasks_status != TS_REQUESTED) {
             start -= timer_read_time();
             irq_disable();

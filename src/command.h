@@ -85,6 +85,8 @@ int_fast8_t command_find_block(uint8_t *buf, uint_fast8_t buf_len
                                , uint_fast8_t *pop_count);
 void command_dispatch(uint8_t *buf, uint_fast8_t msglen);
 void command_send_ack(void);
+// Send an ack held back by the router until its ports drained (a no-op otherwise).
+void command_ack_poll(void);
 int_fast8_t command_find_and_dispatch(uint8_t *buf, uint_fast8_t buf_len
                                       , uint_fast8_t *pop_count);
 

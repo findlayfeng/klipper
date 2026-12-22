@@ -12,6 +12,27 @@
 #include "board/pgm.h" // READP
 #include "command.h" // output_P
 #include "sched.h" // sched_is_shutdown
+#include "autoconf.h" // CONFIG_BRIDGE
+#if CONFIG_BRIDGE
+#include "bridge.h" // bridge_ack_hold, bridge_ack_released
+#endif
+
+// An ack owed from an earlier block, held back while the ports that block went
+// to still owe bytes to their wire (see bridge_ack_hold). One bit is enough: a
+// block's ack is singular, and the host sends no next block until it arrives.
+static uint8_t ack_pending;
+
+// Whether this ack must wait for a downstream wire to drain. Without a router
+// there is nothing to wait for, and the compiler drops the call.
+static int_fast8_t
+ack_must_wait(void)
+{
+#if CONFIG_BRIDGE
+    return bridge_ack_hold();
+#else
+    return 0;
+#endif
+}
 
 static uint8_t next_sequence = MESSAGE_DEST;
 
@@ -369,6 +390,21 @@ void
 command_send_ack(void)
 {
     command_sendf(&encode_acknak);
+    ack_pending = 0;
+#if CONFIG_BRIDGE
+    // The block this ack was waiting for is out: the ports it named need not
+    // hold the next one.
+    bridge_ack_released();
+#endif
+}
+
+// Send an ack that was held back, once every port the block went to has drained.
+// Called from the task loop, so a held ack costs no timer of its own.
+void
+command_ack_poll(void)
+{
+    if (ack_pending && !ack_must_wait())
+        command_send_ack();
 }
 
 // Find a message block and then dispatch all the commands in it
@@ -379,7 +415,12 @@ command_find_and_dispatch(uint8_t *buf, uint_fast8_t buf_len
     int_fast8_t ret = command_find_block(buf, buf_len, pop_count);
     if (ret > 0) {
         command_dispatch(buf, *pop_count);
-        command_send_ack();
+        // Ack now only when nothing the block sent downstream is still queued:
+        // that, and not the arrival of the block, is when the host may send more.
+        if (ack_must_wait())
+            ack_pending = 1;
+        else
+            command_send_ack();
     }
     return ret;
 }
