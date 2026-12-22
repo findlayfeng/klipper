@@ -169,17 +169,20 @@ canhw_set_filter(uint32_t id)
     /* Enable configuration change */
     SOC_CAN->CCCR |= FDCAN_CCCR_CCE;
 
-    // Load filter
+    // Load filter: the two admin channels a node hears whatever its id is, then
+    // its own id with the reply id above it. The always-armed pair comes first so
+    // that the count below is the whole of what a node with no id yet needs.
     can_filter(0, CANBUS_ID_ADMIN);
-    can_filter(1, id);
-    can_filter(2, id + 1);
+    can_filter(1, CANBUS_ID_ADMIN_UNICAST);
+    can_filter(2, id);
+    can_filter(3, id + 1);
 
 #if CONFIG_MACH_STM32G0 || CONFIG_MACH_STM32G4
-    SOC_CAN->RXGFC = ((id ? 3 : 1) << FDCAN_RXGFC_LSS_Pos
+    SOC_CAN->RXGFC = ((id ? 4 : 2) << FDCAN_RXGFC_LSS_Pos
                       | 0x02 << FDCAN_RXGFC_ANFS_Pos);
 #elif CONFIG_MACH_STM32H7
     uint32_t flssa = (uint32_t)MSG_RAM.FLS - SRAMCAN_BASE;
-    SOC_CAN->SIDFC = flssa | ((id ? 3 : 1) << FDCAN_SIDFC_LSS_Pos);
+    SOC_CAN->SIDFC = flssa | ((id ? 4 : 2) << FDCAN_SIDFC_LSS_Pos);
     SOC_CAN->GFC = 0x02 << FDCAN_GFC_ANFS_Pos;
 #endif
 

@@ -252,7 +252,10 @@ drain_host_queue(void)
                 break;
             uint32_t id = gs->can_id;
             host_status = HS_TX_ECHO | HS_TX_HW;
-            if (id == CANBUS_ID_ADMIN)
+            if (id == CANBUS_ID_ADMIN || id == CANBUS_ID_ADMIN_UNICAST)
+                // Either admin channel is handled here rather than on the bus:
+                // a frame the host addressed to one node is not something this
+                // board should put on a shared wire for every node to read.
                 host_status = HS_TX_ECHO | HS_TX_HW | HS_TX_LOCAL;
             else if (UsbCan.assigned_id && UsbCan.assigned_id == id)
                 host_status = HS_TX_ECHO | HS_TX_LOCAL;

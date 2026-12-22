@@ -149,13 +149,16 @@ canhw_set_filter(uint32_t id)
     /* Enable configuration change */
     CANx->CCCR.reg |= CAN_CCCR_CCE;
 
-    // Load filter
+    // Load filter: the two admin channels a node hears whatever its id is, then
+    // its own id with the reply id above it. The always-armed pair comes first so
+    // that the count below is the whole of what a node with no id yet needs.
     can_filter(0, CANBUS_ID_ADMIN);
-    can_filter(1, id);
-    can_filter(2, id + 1);
+    can_filter(1, CANBUS_ID_ADMIN_UNICAST);
+    can_filter(2, id);
+    can_filter(3, id + 1);
 
     uint32_t flssa = (uint32_t)MSG_RAM.FLS - CAN0_MSG_RAM_ADDR;
-    CANx->SIDFC.reg = flssa | ((id ? 3 : 1) << CAN_SIDFC_LSS_Pos);
+    CANx->SIDFC.reg = flssa | ((id ? 4 : 2) << CAN_SIDFC_LSS_Pos);
     CANx->GFC.reg = 0x02 << CAN_GFC_ANFS_Pos;
 
     /* Leave the initialisation mode for the filter */
