@@ -5,6 +5,14 @@ src-y += sched.c command.c basecmd.c debugcmds.c
 # Serial mux: the unit format a shared byte stream carries (MUX_SERIAL, and
 # MUX_CAN for the byte stream CAN's nodes reassemble).
 src-$(CONFIG_MUX) += mux.c
+# Bridge: the router between the console's ports (BRIDGE).
+src-$(CONFIG_BRIDGE) += bridge.c
+# Port objects: the ports a host creates at configuration time and hands to the
+# bridge (UART, the arch's backend is SERIAL_UART).
+src-$(CONFIG_UART) += port.c
+# The bridge's CAN downstream port (BRIDGE_PORT_CAN): one CAN controller of this
+# build handed to the bridge as a port, the way a USART is (BRIDGE_PORT_SERIAL).
+src-$(CONFIG_BRIDGE_PORT_CAN) += generic/bridge_can.c
 src-$(CONFIG_HAVE_GPIO) += initial_pins.c gpiocmds.c stepper.c endstop.c \
     trsync.c
 src-$(CONFIG_WANT_ADC) += adccmds.c

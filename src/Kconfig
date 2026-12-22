@@ -32,6 +32,8 @@ choice
         bool "Linux process"
     config MACH_SIMU
         bool "Host simulator"
+    config MACH_HOST
+        bool "Host library (for third-party tools)"
 endchoice
 
 source "src/avr/Kconfig"
@@ -45,6 +47,7 @@ source "src/pru/Kconfig"
 source "src/ar100/Kconfig"
 source "src/linux/Kconfig"
 source "src/simulator/Kconfig"
+source "src/host/Kconfig"
 
 # Generic configuration options for serial ports
 config SERIAL
@@ -230,6 +233,72 @@ config MUX_CAN
         `src-$(CONFIG_MUX) += mux.c` in src/Makefile list mux.c exactly once;
         an arch with both carriers would otherwise list a source twice and
         duplicate the objects.
+config BRIDGE
+    bool
+    select MUX
+    default y if MUX_SERIAL || MUX_CAN
+config BRIDGE_PORT_SERIAL
+    bool
+# The same for CAN: one CAN controller of this build (generic/bridge_can.c) is a
+# downstream port, so the devices on that bus are reached through the bridge's
+# port commands instead of being nodes of this firmware's own CAN. It is a port
+# object all the same - the host creates it with config_can and attaches it with
+# config_bridge_port - so the object layer comes with it; only the rate is the
+# bus bitrate the host asks for, not a UART's baud.
+config BRIDGE_PORT_CAN
+    bool
+    select UART
+
+# How many downstream node ids one CAN port reassembles at once: the size of its
+# per-node buffer table (generic/bridge_can.c, BRIDGE_CAN_NODE_MAX). A bus can
+# carry 1..=255 ids and the port rebuilds every device's stream separately, so a
+# bus with more devices than this loses the ones past the table - their frames
+# are dropped and counted, and nothing on the wire says so. Four covers a
+# toolhead bus with a couple of boards; a segment that carries more raises it.
+# Every entry costs BRIDGE_CAN_NODE_BUF (2 * MUX_TUNNEL_FRAME_MAX = 256 bytes of
+# RAM), which is why four is the default and the range stops at 16 (4 KiB). The
+# firmware reports the value (BRIDGE_CAN_NODE_MAX) in the dictionary, so a host
+# can tell a build that cannot hear its configuration from one that can.
+config BRIDGE_CAN_NODE_MAX
+    int "Node ids a CAN port reassembles at once"
+    depends on BRIDGE_PORT_CAN
+    range 1 16
+    default 4
+
+# How many downstream ports a bridge can hold at once: the size of the router's
+# static table (src/bridge.c, BRIDGE_MAX_PORTS -> bridge_ports[]). It is not how
+# many ports the arch can *offer* - a bridge build enumerates every USART and
+# CAN controller it has (that list is the dictionary's BRIDGE_UART_PORTS /
+# BRIDGE_CAN_PORTS), and the host attaches the ones its configuration names, up
+# to this many. A port past it is refused at configuration time
+# (config_bridge_port: no room for another bridge port).
+#
+# Two is the default on purpose: a printer with a bridge typically reaches one
+# or two downstream devices (a toolhead board, a CAN bus), and every slot costs
+# a fixed receive buffer (struct bridge_port, src/bridge.c). A board that drives
+# more raises it, up to 8; the firmware reports the value (BRIDGE_MAX_PORTS) so
+# the host checks against it instead of assuming one.
+#
+# The host library's tty table (KLIPPER_HOST_PORT_SLOTS, src/host/klipper_host.h)
+# is a separate count - how many ports a host may name a tty for - and it must
+# stay at least this large (src/bridge.c's #error).
+config BRIDGE_MAX_PORTS
+    int "Downstream ports the bridge can hold at once"
+    depends on BRIDGE
+    range 1 8
+    default 2
+
+# The port object layer (src/port.c): an oid a host creates at
+# configuration time, the rate it asked for, and the seam an arch fills.
+config UART
+    bool
+# A wire an arch can attach to a port object: the host library's tty backend
+# (src/host/bridge.c) today. An arch selects this once it can hand a port object
+# out as a bridge port.
+config SERIAL_UART
+    bool
+    select UART
+    default y if BRIDGE_PORT_SERIAL
 
 # Generic configuration options for USB
 config USBSERIAL
@@ -463,6 +532,19 @@ config CANBUS_FREQUENCY
 config CANBUS_FILTER
     bool
     default y if CANSERIAL
+config CANBUS_FILTER_MULTI
+    bool
+    help
+        An architecture's CAN driver can add arbitration ids other than this
+        node's own ids to the hardware receive filter set (the bridge's CAN
+        downstream port has to hear the downstream nodes, which answer to
+        their own ids). This is the capability flag only - a caller uses it
+        with src/generic/canbus.h's canhw_add_filter() and must fall back to
+        shutdown() outside the #if CONFIG_CANBUS_FILTER_MULTI block on an
+        architecture that does not select this.
+
+        Architectures without the capability do not select it, so builds for
+        them are unaffected.
 
 # Stepper optimizations
 config INLINE_STEPPER_HACK
