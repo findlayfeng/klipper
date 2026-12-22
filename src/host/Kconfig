@@ -1,0 +1,105 @@
+# Kconfig settings for compiling klipper as a host static library
+#
+# Copyright (C) 2026  Feng Cheng <i@pfeng.top>
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# This configuration compiles only the core klipper firmware (scheduler,
+# command parsing, console I/O) for the host processor as a static
+# library with thread-safe I/O. It does NOT enable any peripherals
+# (GPIO/SPI/I2C/ADC/PWM/sensors) - those are not implemented on host.
+
+if MACH_HOST
+
+config BOARD_DIRECTORY
+    string
+    default "host"
+
+config HOST_SELECT
+    bool
+    default y
+
+config HOST_LIBRARY_NAME
+    string "Static library name"
+    default "klipper_host"
+    help
+        Name of the generated static library (without lib/ .a prefix)
+
+config HOST_FRAME_API
+    bool "Hand whole protocol frames to the caller"
+    default n
+    help
+        Adds klipper_host_output_frame(), which returns one complete message
+        block per call instead of a byte stream. Klipper already produces
+        whole frames, so with this the caller does not have to reassemble
+        them, at the cost of a buffer big enough for the largest frame.
+
+        The byte stream API stays available either way.
+
+config HOST_MUX_SERIAL
+    bool "Serial mux: address this library's console stream"
+    default n
+    select MUX_SERIAL
+    help
+        Makes the library's console stream speak the serial mux: the firmware
+        answers a scan with its identity, adopts the node id it is handed, and
+        gives its own frames the reply header.
+
+        A mux build is also a bridge build: the routing bridge comes with the
+        mux half (src/Kconfig's BRIDGE `default y if`), so this alone is a
+        bridge with no ports - its own klipper instance and nothing else.
+        HOST_BRIDGE_SERIAL adds the host library's byte-stream backend, so the
+        host can hand ports to that bridge at configuration time.
+
+        On by itself for a host library used as one device on a shared stream;
+        off by default, the library speaks the plain, headerless wire format.
+
+config HOST_BRIDGE_SERIAL
+    bool "Bridge mode: let the host hand this library UART ports"
+    default n
+    select BRIDGE_PORT_SERIAL
+    select MUX_SERIAL
+    help
+        Klipper has one console, and this library hands it to the caller
+        through klipper_host_input()/klipper_host_output(). With this, the arch
+        also has a byte stream a host can hand to the bridge as a downstream
+        port: a UART object the host creates with config_uart, carrying the tty
+        and the rate it names.
+
+        Nothing is opened at init. The library comes up with no ports, and the
+        host names them while it configures: a tty that cannot be opened (or a
+        rate it cannot set) fails that configuration explicitly. Off by
+        default: the library then talks only through the klipper_host_*() API
+        and opens no device.
+
+config HOST_BRIDGE_SERIAL_PATH
+    string "Serial port the bridge's UART objects open by default"
+    depends on HOST_BRIDGE_SERIAL
+    default "/dev/ttyACM0"
+    help
+        The tty a UART object created with config_uart opens when the host
+        named none for that port. The host is what says which tty each port is
+        on, at run time and per port (klipper_host_port, before the device
+        comes up), so this is only the fallback a host that stays silent gets -
+        and the path a bridge build opens with no host configuration at all.
+        /dev/ttyACM0 is the conventional Linux default (klipper's example
+        configs all name it). Slots are served independently, each with its own
+        stream; a second UART object on a slot already open is refused.
+
+config HOST_AR_LIBRARY
+    bool "Build as AR static library (.a)"
+    default y
+    help
+        Build the firmware as a static archive (.a) that can be
+        linked into other applications.
+
+        If disabled, builds a shared library (.so) instead.
+
+config SERIAL
+    default y
+
+config CLOCK_FREQ
+    int
+    default 20000000
+
+endif
