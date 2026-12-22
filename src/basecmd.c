@@ -226,9 +226,21 @@ oid_next(uint8_t *i, void *type)
 void
 command_allocate_oids(uint32_t *args)
 {
-    if (oids)
-        shutdown("oids already allocated");
     uint8_t count = args[0];
+    // The oid table is sized by the first configuration and kept for as long as
+    // the instance runs: a configuration that arrives again - the host
+    // re-declaring what a bridge already carries (src/port.c) - names its oids
+    // in the table it already has, so asking for the same table again is not an
+    // error. A configuration that needs more oids than the table holds cannot be
+    // served: the table is one allocation and oid_count is what its entries
+    // index, so growing it in place would move objects the running firmware
+    // points at. Refused by name, before anything is allocated.
+    if (oids) {
+        if (count > oid_count)
+            shutdown("allocate_oids: the table holds fewer oids than this"
+                     " configuration needs");
+        return;
+    }
     oids = alloc_chunk(sizeof(oids[0]) * count);
     oid_count = count;
 }
