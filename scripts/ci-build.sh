@@ -63,6 +63,16 @@ done
 
 
 ######################################################################
+# C-level unit tests (pure logic the board builds cannot check)
+######################################################################
+
+start_test c_unit "Test console receive C units"
+make -C test/c clean
+make -C test/c
+finish_test c_unit "Test console receive C units"
+
+
+######################################################################
 # Verify klippy host software
 ######################################################################
 
