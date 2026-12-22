@@ -73,14 +73,37 @@
 #define CR1_FLAGS (USART_CR1_UE | USART_CR1_RE | USART_CR1_TE   \
                    | USART_CR1_RXNEIE)
 
+// How many bytes one receive interrupt takes out of the register before it
+// returns: bounded so a stream cannot hold the interrupt forever, generous
+// enough to drain what queued up behind a late one.
+#define SERIAL_RX_BATCH_MAX 8
+
 void
 USARTx_IRQHandler(void)
 {
     uint32_t sr = USARTx->SR;
+    if ((sr & (USART_SR_RXNE | USART_SR_ORE)) == (USART_SR_RXNE | USART_SR_ORE))
+        // A byte arrived while the receive register still held the previous one:
+        // at least one never reached the ring. Both flags, because the interrupt
+        // also runs for TXE, where a stale ORE would be charged as a loss - a
+        // probe that cries wolf is worse than none. Counted only in a bench build
+        // (CONSOLE_RX_PROBE); a product build compiles the call away.
+        serial_rx_overrun();
     if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
-        // The ORE flag is automatically cleared by reading SR, followed
-        // by reading DR.
-        serial_rx_byte(USARTx->DR);
+        // Take every byte the register already holds, not just one. It is one
+        // byte deep and at 500 kbaud a byte arrives every 20 us: leaving the
+        // interrupt after a single byte makes the next one wait on the same
+        // latency that brought us here, and one late interrupt then overruns
+        // (ORE) and takes a whole frame with it - measured as a device that goes
+        // silent under load while its ring is still half empty. The loop ends as
+        // soon as the register is empty, so the usual case is one read.
+        uint32_t batch = 0;
+        serial_rx_irq_taken(0);
+        do {
+            // Reading SR then DR clears RXNE and ORE together.
+            serial_rx_byte(USARTx->DR);
+            serial_rx_irq_taken(1);
+        } while ((USARTx->SR & USART_SR_RXNE) && ++batch < SERIAL_RX_BATCH_MAX);
     }
     if (sr & USART_SR_TXE && USARTx->CR1 & USART_CR1_TXEIE) {
         uint8_t data;
