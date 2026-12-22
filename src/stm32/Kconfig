@@ -498,6 +498,215 @@ choice
         depends on HAVE_STM32_USBCANBUS
         select USBCANBUS
 endchoice
+
+######################################################################
+# Bridge ports
+######################################################################
+
+# Hand hardware USARTs to the bridge as downstream ports: the host opens each one
+# with config_uart and attaches it with config_bridge_port, and whatever is wired
+# to it is then reachable through the port-level commands and the flashing
+# tunnel. The console keeps its own carrier - a USART has one register block and
+# one interrupt vector, so a port is never the console's - and each option below
+# excludes the console's choices for its own USART. The other families (F0/G0/
+# G4/H7) have a different USART register block and would need a backend of their
+# own, the way the console has stm32f0_serial.c.
+#
+# The switch below selects the two capabilities the backend needs, and each port
+# selects them again: a switch turned on with every USART turned off is a bridge
+# with no hardware port (it builds, and reports a count of 0), while one option
+# read on its own still says what it brings. Kconfig dedups.
+config STM32_BRIDGE_SERIAL
+    bool
+    default y
+    depends on MUX_SERIAL
+    depends on MACH_STM32F1 || MACH_STM32F2 || MACH_STM32F4 || MACH_STM32F7 || MACH_STM32L4
+    select BRIDGE_PORT_SERIAL
+    help
+        Give the bridge downstream ports on hardware USARTs. Every USART this
+        chip has is compiled in (below), the console's own excluded: each is one
+        port, with its own pins, its own receive buffer and its own interrupt.
+        Which of them carry a device is not a build-time fact - the compiled-in
+        USARTs are the candidates, the host opens the ones it wants with
+        config_uart and attaches them with config_bridge_port, and it reads the
+        list back as BRIDGE_UART_PORTS.
+
+        A port's slot - the number the host names it by, and the order the host
+        lists the ports in - is its USART's place, counted by USART number:
+        USART1, then USART2, USART3, UART4, UART5, USART6. A USART that is not
+        compiled in takes no slot: nothing can be attached to a slot this build
+        does not offer.
+
+        No prompt: a mux build on these families is what a host can hand
+        downstream USARTs to (the mux is the addressing the bridge needs), so
+        the ports come with it, and the host opens only the ones its
+        configuration names. The cost is the backend itself - one receive and
+        one transmit buffer per USART that is not the console's - carried by
+        every mux build of these families, a child device included.
+
+# One downstream port per USART, compiled in with the backend above and not a
+# thing to tick: the host creates a port's UART object with config_uart -
+# carrying the line rate it wants, not a build-time constant - and attaches it
+# with config_bridge_port. A port has no modem lines, so its port-level
+# RESET_PORT is dropped in silence: a device without an admin channel of its own
+# has no line-level reset on this bridge. The console's own USART is excluded
+# here, so a build whose console sits on USART1 simply has no USART1 port.
+#
+# The options are unprompted on purpose. A prompt would let a saved .config keep
+# an old explicit "is not set" for a USART the user once unticked, and the board
+# would quietly keep reporting fewer ports than it has - the opposite of "the
+# bridge reports every port it can offer". UART4/UART5 are the exception: on the
+# F1 they are prompted, because Klipper models every F103 as the high-density
+# part and a port opened on a medium-density chip faults (see below).
+config STM32_BRIDGE_SERIAL_USART1
+    bool
+    depends on STM32_BRIDGE_SERIAL
+    depends on !STM32_SERIAL_USART1 && !STM32_SERIAL_USART1_ALT_PB7_PB6
+    depends on !STM32_USB_PA11_PA12_REMAP && !STM32_CANBUS_PA11_PA12_REMAP
+    default y if STM32_BRIDGE_SERIAL
+    help
+        One downstream port on USART1, with PA10 as RX and PA9 as TX.
+
+config STM32_BRIDGE_SERIAL_USART2
+    bool
+    depends on STM32_BRIDGE_SERIAL
+    depends on !STM32_SERIAL_USART2 && !STM32_SERIAL_USART2_ALT_PA15_PA14
+    depends on !STM32_SERIAL_USART2_ALT_PB4_PB3 && !STM32_SERIAL_USART2_ALT_PD6_PD5
+    default y if STM32_BRIDGE_SERIAL
+    help
+        One downstream port on USART2, with PA3 as RX and PA2 as TX.
+
+config STM32_BRIDGE_SERIAL_USART3
+    bool
+    depends on STM32_BRIDGE_SERIAL && !MACH_STM32F401
+    depends on !STM32_SERIAL_USART3 && !STM32_SERIAL_USART3_ALT_PD9_PD8
+    depends on !STM32_SERIAL_USART3_ALT_PC11_PC10
+    default y if STM32_BRIDGE_SERIAL
+    help
+        One downstream port on USART3, with PB11 as RX and PB10 as TX.
+
+# UART4 and UART5 are on the same pins on every family this backend covers -
+# PC11/PC10 and PD2/PC12 - but not on the same alternate function: 7 on the F1
+# (where that number is the remap code) and 8 on the F2/F4/F7. The F1 ports stay
+# off by default: Klipper models every F103 as the high-density part, so the
+# interrupt exists even on a medium-density chip that has no UART4/UART5, and a
+# port opened there faults. A high-density board turns them on by hand.
+config STM32_BRIDGE_SERIAL_UART4
+    bool "Bridge port on UART4 (PC11/PC10)" if MACH_STM32F1
+    depends on STM32_BRIDGE_SERIAL && (MACH_STM32F1 || MACH_STM32F2 \
+        || (MACH_STM32F4 && !MACH_STM32F401) || MACH_STM32F7)
+    depends on !STM32_SERIAL_UART4
+    default y if STM32_BRIDGE_SERIAL && !MACH_STM32F1
+    help
+        One downstream port on UART4, with PC11 as RX and PC10 as TX. Off by
+        default on the F1, where only the high-density parts have a UART4.
+
+config STM32_BRIDGE_SERIAL_UART5
+    bool "Bridge port on UART5 (PD2/PC12)" if MACH_STM32F1
+    depends on STM32_BRIDGE_SERIAL && (MACH_STM32F1 || MACH_STM32F2 \
+        || (MACH_STM32F4 && !MACH_STM32F401) || MACH_STM32F7)
+    default y if STM32_BRIDGE_SERIAL && !MACH_STM32F1
+    help
+        One downstream port on UART5, with PD2 as RX and PC12 as TX. Off by
+        default on the F1, where only the high-density parts have a UART5.
+
+# USART6 on PC7/PC6, its alternate pin pair: its default pair PA12/PA11 is the
+# one USB and CAN1 use, so a bridge build cannot have it there.
+config STM32_BRIDGE_SERIAL_USART6
+    bool
+    depends on STM32_BRIDGE_SERIAL
+    depends on MACH_STM32F2 || MACH_STM32F4 || MACH_STM32F7
+    depends on !STM32_SERIAL_USART6 && !STM32_SERIAL_USART6_ALT_PC7_PC6
+    default y if STM32_BRIDGE_SERIAL
+    help
+        One downstream port on USART6, with PC7 as RX and PC6 as TX.
+
+# The bxCAN controllers as bridge downstream ports, after every USART port in
+# the slot numbering: the devices wired to this bus are reached through the
+# bridge's port commands, and this firmware itself is not a node on that bus (no
+# CANSERIAL, no MUX_CAN, and so no CANBUS either - a port is not a node). The
+# rate is the port's own, picked by the host with config_can
+# (generic/bridge_can.c, src/port.c). CANBUS_FILTER_MULTI is what lets a port
+# hear the ids of the devices the host names behind it.
+#
+# The switch below is the family gate, and it comes on by itself on the families
+# whose bxCAN this backend drives: a board that holds a bridge offers its CAN
+# controllers as candidates for the host to pick from, the way it offers every
+# USART, and the configuration - not the build - decides which of them is wired.
+# Each option under it is one candidate: one controller on one pair of pins. A
+# controller offered on two pin pairs is two candidates, and at most one of them
+# can be in use at a time (one controller drives one bus).
+# No prompt on the switch or on the candidates: a bridge build offers every CAN
+# candidate its part has, and the host's configuration - not the build - decides
+# which of them is wired. A prompt would let an already-saved .config turn a
+# candidate off with a stale `# ... is not set`, and then the board would report
+# a shorter port table than its hardware has; instead each option is a
+# compile-time fact (default y if STM32_BRIDGE_CAN) that only an edit of this
+# file could change.
+#
+# A port is created like a UART port (config_can + config_bridge_port) and comes
+# after every USART port in the slot numbering. Its CAN rate is the host's to
+# pick: config_can carries the bus bitrate, and a rate this controller cannot be
+# set to fails the host's configuration. A CAN bus runs at one rate for
+# everything on it, so every device behind such a port has to be on that rate.
+#
+# This is not a CAN node. CANBUS stays off, and the driver and the wrapper that
+# hands its frames on (generic/canbus.c) come in through BRIDGE_PORT_CAN's
+# Makefile line (src/stm32/Makefile) instead - upstream's CANBUS means "this
+# build is a node on that bus", and a port is not one. CANSERIAL and MUX_CAN are
+# refused below for the same reason the port is usable at all: the port's admin
+# proxy consumes every answer on the bus's admin reply id (0x3f1), which is the
+# id another node's devices answer on too, so a node in the same build would
+# never hear its own devices and neither side could be reached.
+#
+# On by itself on the families this backend drives: a pure UART bridge build
+# offers its CAN controllers too, and the host ignores the ones its
+# configuration does not name. The F1 with a USB console is the one exception
+# (interrupt vector 20, below): that board reports no CAN candidate at all.
+config STM32_BRIDGE_CAN
+    bool
+    depends on BRIDGE && HAVE_STM32_CANBUS
+    # A node and a port on one bus would answer for each other: the port's admin
+    # proxy consumes every answer on 0x3f1, the id another node's devices answer
+    # on too.
+    depends on !CANSERIAL && !MUX_CAN
+    # On the F1 the USB peripheral and CAN1 RX0 share interrupt vector 20
+    # (USB_LP_CAN1_RX0_IRQn), so an F1 bridge takes its console on a USART when
+    # it also carries a CAN port - which is why these options cannot be combined
+    # with USBSERIAL there (upstream keeps the same rule for USBCANBUS:
+    # HAVE_STM32_USBCANBUS depends on !MACH_STM32F1).
+    depends on !(MACH_STM32F1 && USBSERIAL)
+    default y if MACH_STM32F1 || MACH_STM32F2 || MACH_STM32F4x5 || MACH_STM32F446
+    select BRIDGE_PORT_CAN
+    select CANBUS_FILTER_MULTI
+
+# Each option below is one candidate: one controller on one pair of pins, in
+# the order the host's slot numbering uses (CAN1's variants first, then CAN2's).
+config STM32_BRIDGE_CAN1_PB8_PB9
+    bool
+    depends on STM32_BRIDGE_CAN
+    default y if STM32_BRIDGE_CAN
+
+config STM32_BRIDGE_CAN1_PD0_PD1
+    bool
+    # An F0 part has no CAN route on those pins. It is the same controller as the
+    # PB8/PB9 candidate, so at most one of the two can be in use at a time.
+    depends on STM32_BRIDGE_CAN && !MACH_STM32F0x2
+    default y if STM32_BRIDGE_CAN
+
+# CAN2 is the second bxCAN controller of an F4 part (F446/F4x5). It has no
+# filter memory of its own - its banks are written through CAN1's registers
+# (CAN_FMR_CAN2SB), and its clock is enabled with CAN1's.
+config STM32_BRIDGE_CAN2_PB5_PB6
+    bool
+    depends on STM32_BRIDGE_CAN && (MACH_STM32F446 || MACH_STM32F4x5)
+    default y if STM32_BRIDGE_CAN
+
+config STM32_BRIDGE_CAN2_PB12_PB13
+    bool
+    depends on STM32_BRIDGE_CAN && (MACH_STM32F446 || MACH_STM32F4x5)
+    default y if STM32_BRIDGE_CAN
+
 choice
     prompt "CAN bus interface" if USBCANBUS
     config STM32_CMENU_CANBUS_PB8_PB9
@@ -532,18 +741,22 @@ endchoice
 config STM32_CANBUS_PB8_PB9
     bool
     default y if STM32_MMENU_CANBUS_PB8_PB9 || STM32_CMENU_CANBUS_PB8_PB9
+    default y if STM32_BRIDGE_CAN1_PB8_PB9
 config STM32_CANBUS_PI9_PH13
     bool
     default y if STM32_MMENU_CANBUS_PI9_PH13 || STM32_CMENU_CANBUS_PI9_PH13
 config STM32_CANBUS_PB5_PB6
     bool
     default y if STM32_MMENU_CANBUS_PB5_PB6 || STM32_CMENU_CANBUS_PB5_PB6
+    default y if STM32_BRIDGE_CAN2_PB5_PB6
 config STM32_CANBUS_PB12_PB13
     bool
     default y if STM32_MMENU_CANBUS_PB12_PB13 || STM32_CMENU_CANBUS_PB12_PB13
+    default y if STM32_BRIDGE_CAN2_PB12_PB13
 config STM32_CANBUS_PD0_PD1
     bool
     default y if STM32_MMENU_CANBUS_PD0_PD1 || STM32_CMENU_CANBUS_PD0_PD1
+    default y if STM32_BRIDGE_CAN1_PD0_PD1
 config STM32_CANBUS_PB0_PB1
     bool
     default y if STM32_MMENU_CANBUS_PB0_PB1 || STM32_CMENU_CANBUS_PB0_PB1
