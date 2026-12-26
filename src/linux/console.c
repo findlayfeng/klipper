@@ -159,11 +159,11 @@ console_receive_buffer(void)
 // from the byte stream anyway, but a unit dropped here loses a response its
 // caller is waiting for, and a later write must not push another unit's bytes
 // into the gap. Units are therefore queued whole, and whatever the pty will not
-// take right now stays in the queue
-// for console_flush() on the next scheduler pass. The queue is bounded, and a
-// unit that does not fit is dropped and reported: waiting here would stall the
-// whole micro-controller, and a full queue means the host has stopped reading,
-// which no amount of waiting on this side can fix.
+// take right now stays in the queue for console_flush() on the next pass. The
+// queue is bounded, and a unit that does not fit is dropped and reported:
+// waiting here would stall the whole micro-controller, and a full queue means
+// the host has stopped reading, which no amount of waiting on this side can
+// fix.
 #define CONSOLE_TX_SIZE 4096
 static uint8_t transmit_buf[CONSOLE_TX_SIZE];
 static size_t transmit_pos, transmit_max;
@@ -208,6 +208,15 @@ console_queue(const uint8_t *bytes, uint_fast8_t len)
     transmit_pos = 0;
     transmit_max = used + len;
     memcpy(&transmit_buf[used], bytes, len);
+    // Hand the new unit to the pty now. The task loop sleeps when no task asks
+    // for another pass, so a unit left in the queue would wait for the next
+    // console input or timer to flush it (a bridge's port poll wakes every
+    // millisecond, but a mux device that carries no ports has only the periodic
+    // timer, whose first tick lands a second after boot). Flushing here keeps a
+    // reply from sitting behind that wake-up; a tail the pty will not take yet
+    // still goes out on the next pass, with another input or the timer as the
+    // waker.
+    console_flush();
 }
 #endif // CONFIG_MUX_SERIAL
 

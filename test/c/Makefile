@@ -20,6 +20,7 @@ CFLAGS ?= -O1 -g -std=gnu11 -Wall -Wextra -Wno-unused-parameter \
 RING := ../../out/test-c-ring-window
 CAN := ../../out/test-c-bridge-can
 ADMIN := ../../out/test-c-admin-unicast
+CONSOLE := ../../out/test-c-console-queue
 
 all: run
 
@@ -38,12 +39,19 @@ $(ADMIN): admin_unicast_test.c ../../src/mux.c ../../src/bridge.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Ifake-admin -I../../src -o $@ admin_unicast_test.c
 
-run: $(RING) $(CAN) $(ADMIN)
+# The linux console needs its board headers (irq.h/misc.h) and openpty from
+# libutil; its own stubs live in the test file so it does not link stubs.c.
+$(CONSOLE): console_queue_test.c ../../src/linux/console.c ../../src/mux.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Ifake-console -I../../src -o $@ console_queue_test.c -lutil
+
+run: $(RING) $(CAN) $(ADMIN) $(CONSOLE)
 	./$(RING)
 	./$(CAN)
 	./$(ADMIN)
+	./$(CONSOLE)
 
 clean:
-	rm -f $(RING) $(CAN) $(ADMIN)
+	rm -f $(RING) $(CAN) $(ADMIN) $(CONSOLE)
 
 .PHONY: all run clean
